@@ -6,6 +6,37 @@ All notable changes to `@framedash/cli` are documented here. This project follow
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-05
+
+### Added
+
+- `content list` accepts `--limit` (1-1000) and `--offset`, and prints a stderr
+  warning with the next `--offset` when the server reports more entries.
+
+### Changed
+
+- `run-profile-test --ingest-timeout` defaults to 300 seconds instead of 180, so
+  events delayed by an analytics database resuming from idle still count. The
+  wait still ends as soon as fresh events arrive; pass `--ingest-timeout 180` to
+  keep the old bound.
+- `framedash query` help and the OAuth-login refusal name the new `query:read`
+  scope. A key with `query:read` can run SQL without the export and erase
+  capability of `data:admin`; `data:admin` keys keep working.
+
+### Fixed
+
+- `run-profile-test` and `perf-diff` no longer fail on the first 5xx, timeout or
+  dropped connection while the analytics database resumes from idle. The
+  pre-run snapshot and the regression-gate comparison of `run-profile-test`, and
+  the `perf-diff` comparison, retry every 10 seconds for up to 180 seconds with
+  one warning, then fail with the same message and exit code as before, noting
+  how long they retried. Other 4xx responses still fail at once, and 429
+  handling is unchanged.
+- `map-capture` accepts `captured_at` timestamps with UTC offsets such as `+00:00`
+  and names the field when validation fails.
+- `framedash login` prints control characters in the scope reported by the token
+  endpoint as `\uXXXX` escapes, like the status lines.
+
 ## [0.2.2] - 2026-11-14
 
 ### Added

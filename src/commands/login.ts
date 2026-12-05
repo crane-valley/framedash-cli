@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { parseArgs } from "node:util";
 import { GLOBAL_OPTIONS, resolveBaseAndFormat } from "../lib/config.js";
+import { escapeControlChars } from "../lib/control-chars.js";
 import { error, log, success } from "../lib/logger.js";
 import { startLoopbackServer } from "../lib/oauth/loopback-server.js";
 import {
@@ -165,7 +166,7 @@ export async function login(args: string[]): Promise<void> {
 		}
 
 		success(`Logged in to ${origin}`);
-		log(`Scopes: ${entry.scope || "(none reported)"}`);
+		log(`Scopes: ${escapeControlChars(entry.scope || "(none reported)")}`);
 		log(`Access token expires: ${new Date(entry.expires_at).toISOString()}`);
 		log(`Credentials stored in: ${credentialsFilePath()}`);
 	} finally {

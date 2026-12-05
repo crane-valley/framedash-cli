@@ -6,6 +6,7 @@ import {
 	buildBuildComparePath,
 	buildBuildsPath,
 } from "@framedash/api-client";
+import { coldResumeRetry, readOrExit } from "../lib/cold-resume-retry.js";
 import type { CliConfig } from "../lib/config.js";
 import { createClient } from "../lib/create-client.js";
 import { formatOutput } from "../lib/formatters.js";
@@ -30,9 +31,12 @@ import {
 	validateSeconds,
 	waitForIngest,
 	withRateLimitRetry,
+	withTransientRetry,
 } from "../lib/run-profile-test-lib.js";
 
-const DEFAULT_INGEST_TIMEOUT_S = 180;
+// A first insert that hits an analytics database resuming from idle is requeued after 60 s,
+// which lands events up to about 200 s after the game exits.
+const DEFAULT_INGEST_TIMEOUT_S = 300;
 const DEFAULT_POLL_INTERVAL_S = 5;
 // Generous finite default so a game that never self-quits cannot hang a CI job
 // forever (the F53 failure mode); 0 disables the bound for interactive/local use.
@@ -401,19 +405,24 @@ async function readPriorEventCount(
 	buildId: string,
 ): Promise<number> {
 	let builds: BuildListEntry[];
+	const retry = coldResumeRetry("the pre-run event count");
 	try {
 		// A transient 429 here (the per-account hourly API quota) must not abort the
 		// gate before the engine even launches: honor Retry-After and retry, capped
 		// so a long quota reset fails fast instead of stalling CI. Still fail closed
 		// -- the snapshot is never skipped.
-		builds = await withRateLimitRetry(() => fetchBuilds(client, values, buildId), {
-			sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-			onRetry: ({ attempt, waitMs, maxAttempts }) =>
-				warn(
-					`Rate limited (429) reading the pre-run event count; retrying in ` +
-						`${Math.round(waitMs / 1000)}s (attempt ${attempt}/${maxAttempts - 1}).`,
-				),
-		});
+		builds = await withTransientRetry(
+			() =>
+				withRateLimitRetry(() => fetchBuilds(client, values, buildId), {
+					sleep: retry.options.sleep,
+					onRetry: ({ attempt, waitMs, maxAttempts }) =>
+						warn(
+							`Rate limited (429) reading the pre-run event count; retrying in ` +
+								`${Math.round(waitMs / 1000)}s (attempt ${attempt}/${maxAttempts - 1}).`,
+						),
+				}),
+			retry.options,
+		);
 	} catch (err) {
 		if (err instanceof ApiError && err.status === 429) {
 			// A usable Retry-After means a real rate-limit window (the API enforces
@@ -438,10 +447,11 @@ async function readPriorEventCount(
 			}
 			process.exit(1);
 		}
+		const retriedFor = retry.retriedFor();
 		error(
 			`Could not read the build's pre-run event count (${
 				err instanceof Error ? err.message : String(err)
-			}). Aborting before launch; pass --skip-wait if your SDK flushes synchronously.`,
+			})${retriedFor ? ` ${retriedFor}` : ""}. Aborting before launch; pass --skip-wait if your SDK flushes synchronously.`,
 		);
 		process.exit(1);
 	}
@@ -506,17 +516,19 @@ async function runRegressionGate(
 	gate: Required<Pick<GateOptions, "baseline" | "thresholdPct">> &
 		Pick<GateOptions, "metric"> & { candidate: string },
 ): Promise<void> {
-	const comparison = await client.get<ApiBuildComparison>(
-		client.projectPath(
-			buildBuildComparePath({
-				baseline: gate.baseline,
-				candidate: gate.candidate,
-				days: values.days as string | undefined,
-				mapId: values.map as string | undefined,
-				platform: values.platform as string | undefined,
-				// Bypass the compare cache so a re-run gates on the just-ingested data.
-				fresh: true,
-			}),
+	const comparison = await readOrExit("the build comparison", () =>
+		client.get<ApiBuildComparison>(
+			client.projectPath(
+				buildBuildComparePath({
+					baseline: gate.baseline,
+					candidate: gate.candidate,
+					days: values.days as string | undefined,
+					mapId: values.map as string | undefined,
+					platform: values.platform as string | undefined,
+					// Bypass the compare cache so a re-run gates on the just-ingested data.
+					fresh: true,
+				}),
+			),
 		),
 	);
 	// A non-error 2xx with a malformed body must fail closed, not crash the gate.
@@ -577,26 +589,19 @@ async function runRegressionGate(
 	);
 }
 
-async function executeProfileTest(
-	client: ApiClient,
-	config: CliConfig,
-	values: Values,
-): Promise<void> {
+async function executeProfileTest(config: CliConfig, values: Values): Promise<void> {
 	const plan = resolveProfileTestPlan(values);
 
-	// Polling must throw on transient failures so the retry loop can recover. The
-	// comparison keeps the default exit-on-error client because it is the final gate.
-	const pollClient = plan.skipWait
-		? client
-		: createClient(config.baseUrl, config.credential, config.projectId, {
-				throwOnError: true,
-			});
+	// Every read must throw so its retry loop can recover; the default client would exit first.
+	const client = createClient(config.baseUrl, config.credential, config.projectId, {
+		throwOnError: true,
+	});
 
 	// Snapshot before the run so waiting requires newly ingested events instead of
 	// accepting data left by a previous run with the same build id.
 	const priorEventCount = plan.skipWait
 		? 0
-		: await readPriorEventCount(pollClient, values, plan.identity.buildId);
+		: await readPriorEventCount(client, values, plan.identity.buildId);
 
 	success(
 		`Running profiling build '${plan.identity.buildId}'${
@@ -611,7 +616,7 @@ async function executeProfileTest(
 
 	if (!plan.skipWait) {
 		await awaitIngest(
-			pollClient,
+			client,
 			values,
 			plan.identity.buildId,
 			priorEventCount,
@@ -644,7 +649,7 @@ export async function runProfileTest(args: string[]): Promise<void> {
 			help: HELP,
 			options: PROFILE_TEST_OPTIONS,
 		},
-		({ client, config, values }) => executeProfileTest(client, config, values),
+		({ config, values }) => executeProfileTest(config, values),
 	);
 }
 
@@ -692,7 +697,7 @@ the comparison is not diluted by a previous run's samples.
 Ingest wait (polls a cache-bypassing live read and waits for the build's
 perf-event count to GROW past its pre-run value, so a re-run for the same build
 id is not satisfied by old data):
-  --ingest-timeout <s>   Max seconds to wait for fresh events (default: 180)
+  --ingest-timeout <s>   Max seconds to wait for fresh events (default: 300)
   --poll-interval <s>    Seconds between build-list polls (default: 5)
   --skip-wait            Skip the ingest wait (e.g. the SDK flushed synchronously)
 

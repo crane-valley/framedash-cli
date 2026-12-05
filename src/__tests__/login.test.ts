@@ -177,6 +177,19 @@ describe("login command", () => {
 		expect(allOutput).not.toContain("fdrt_test_refresh");
 	});
 
+	it("escapes control characters in the scope the token endpoint reports", async () => {
+		vi.mocked(startLoopbackServer).mockResolvedValue(fakeServer() as never);
+		vi.mocked(exchangeAuthorizationCode).mockResolvedValue({
+			...TOKENS,
+			scope: "analytics:read\n::error::forged\u001b[2J",
+		});
+
+		await login(["--no-browser"]);
+
+		const lines = vi.mocked(loggerModule.log).mock.calls.map((call) => String(call[0]));
+		expect(lines).toContain("Scopes: analytics:read\\u000a::error::forged\\u001b[2J");
+	});
+
 	it("does not spawn a browser with --no-browser but still prints the URL", async () => {
 		vi.mocked(startLoopbackServer).mockResolvedValue(fakeServer() as never);
 

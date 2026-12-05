@@ -189,15 +189,31 @@ describe("mapCaptureMetadataSchema", () => {
 			const result = mapCaptureMetadataSchema.safeParse({ ...validSidecar(), captured_at });
 			expect(result.success, captured_at).toBe(true);
 		}
-		for (const captured_at of ["2026-02-15", "2026-02-15T10Z", "2026-02-15T10:30:00+09:00"]) {
-			const result = mapCaptureMetadataSchema.safeParse({ ...validSidecar(), captured_at });
-			expect(result.success, captured_at).toBe(false);
-		}
 	});
 
-	it("rejects invalid captured_at format", () => {
-		const data = { ...validSidecar(), captured_at: "not-a-date" };
-		const result = mapCaptureMetadataSchema.safeParse(data);
+	it.each([
+		"2026-02-15T10:30+00:00",
+		"2026-02-15T10:30+09:00",
+		"2026-02-15T10:30:00+00:00",
+		"2026-02-15T10:30:00.123456+09:00",
+		"2026-02-15T10:30:00-05:30",
+	])("accepts captured_at with a numeric UTC offset (%s)", (captured_at) => {
+		expect(mapCaptureMetadataSchema.parse({ ...validSidecar(), captured_at }).captured_at).toBe(
+			captured_at,
+		);
+	});
+
+	it.each([
+		"not-a-date",
+		"2026-02-15",
+		"2026-02-15T10Z",
+		"2026-02-15T10:30:00",
+		"2026-02-15T10:30:00+0900",
+		"2026-02-15T10:30:00+24:00",
+		"2026-02-15T10:30:00-05:60",
+		"2026-02-30T10:30:00+00:00",
+	])("rejects invalid captured_at (%s)", (captured_at) => {
+		const result = mapCaptureMetadataSchema.safeParse({ ...validSidecar(), captured_at });
 		expect(result.success).toBe(false);
 	});
 

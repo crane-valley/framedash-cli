@@ -1,4 +1,4 @@
-import type { ApiClient } from "@framedash/api-client";
+import { type ApiClient, ApiError } from "@framedash/api-client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { builds } from "../commands/builds.js";
 import { perfDiff } from "../commands/perf-diff.js";
@@ -281,6 +281,84 @@ describe("perf-diff command", () => {
 			perfDiff(["--baseline", "a", "--candidate", "b", "--fail-on-regression"]),
 		).rejects.toThrow("process.exit");
 		expect(loggerModule.error).toHaveBeenCalledWith(expect.stringContaining("cannot evaluate"));
+		restore();
+	});
+
+	it("retries the comparison through a cold-resume 503 and a timeout, warns once, then prints it", async () => {
+		vi.useFakeTimers();
+		const cmp = comparison([diff("frame_time", 2)]);
+		const get = vi
+			.fn()
+			.mockRejectedValueOnce(new ApiError("API error: HTTP 503", 503, new Headers()))
+			.mockRejectedValueOnce(
+				new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+			)
+			.mockResolvedValueOnce(cmp);
+		vi.mocked(createClientModule.createClient).mockReturnValue(mockClient({ get }));
+
+		const run = perfDiff(["--baseline", "a", "--candidate", "b"]).catch((e: unknown) => e);
+		await vi.runAllTimersAsync();
+		const outcome = await run;
+
+		expect(outcome).toBeUndefined();
+		expect(get).toHaveBeenCalledTimes(3);
+		expect(JSON.parse(vi.mocked(loggerModule.log).mock.calls[0]?.[0] ?? "")).toMatchObject(cmp);
+		expect(loggerModule.warn).toHaveBeenCalledOnce();
+		expect(loggerModule.warn).toHaveBeenCalledWith(
+			expect.stringContaining("resuming after an idle period"),
+		);
+		expect(loggerModule.error).not.toHaveBeenCalled();
+		vi.useRealTimers();
+	});
+
+	it("exits 1 once the cold-resume retry budget is spent", async () => {
+		vi.useFakeTimers();
+		const restore = expectExit();
+		const get = vi.fn().mockRejectedValue(new ApiError("API error: HTTP 503", 503, new Headers()));
+		vi.mocked(createClientModule.createClient).mockReturnValue(mockClient({ get }));
+
+		const run = perfDiff(["--baseline", "a", "--candidate", "b", "--fail-on-regression"]).catch(
+			(e: unknown) => e,
+		);
+		await vi.runAllTimersAsync();
+		const outcome = await run;
+
+		expect((outcome as Error).message).toBe("process.exit");
+		expect(process.exit).toHaveBeenCalledWith(1);
+		expect(get).toHaveBeenCalledTimes(19);
+		expect(loggerModule.error).toHaveBeenCalledWith(
+			"API error: HTTP 503 (after retrying for 180s)",
+		);
+		expect(loggerModule.log).not.toHaveBeenCalled();
+		restore();
+		vi.useRealTimers();
+	});
+
+	it("exits 1 with the API message and no retry on a 404 for unknown builds", async () => {
+		const restore = expectExit();
+		const message =
+			"API error: One or both build IDs had no perf-bearing events in the selected window. Run 'framedash builds' to list available builds.";
+		const get = vi.fn().mockRejectedValue(new ApiError(message, 404, new Headers()));
+		vi.mocked(createClientModule.createClient).mockReturnValue(mockClient({ get }));
+
+		await expect(perfDiff(["--baseline", "a", "--candidate", "b"])).rejects.toThrow("process.exit");
+		expect(process.exit).toHaveBeenCalledWith(1);
+		expect(get).toHaveBeenCalledOnce();
+		expect(loggerModule.error).toHaveBeenCalledWith(message);
+		expect(loggerModule.warn).not.toHaveBeenCalled();
+		restore();
+	});
+
+	it("keeps the rate-limit message and does not retry a 429", async () => {
+		const restore = expectExit();
+		const get = vi
+			.fn()
+			.mockRejectedValue(new ApiError("rate limited", 429, new Headers(), { retry_after: 5 }));
+		vi.mocked(createClientModule.createClient).mockReturnValue(mockClient({ get }));
+
+		await expect(perfDiff(["--baseline", "a", "--candidate", "b"])).rejects.toThrow("process.exit");
+		expect(get).toHaveBeenCalledOnce();
+		expect(loggerModule.error).toHaveBeenCalledWith("Rate limit exceeded (429). Retry after 5s.");
 		restore();
 	});
 

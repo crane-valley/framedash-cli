@@ -9,11 +9,12 @@ const stdoutWrite = vi.spyOn(process.stdout, "write").mockImplementation(() => t
 
 let tempDir: string;
 
-function validSidecar(imagePath = "test.png") {
+function validSidecar(imagePath = "test.png", capturedAt?: string) {
 	return JSON.stringify({
 		version: "1.0",
 		map_id: "test_map",
 		image_path: imagePath,
+		captured_at: capturedAt,
 		image_dimensions: { width: 512, height: 512 },
 		world_bounds: {
 			min: { x: 0, y: 0, z: 0 },
@@ -121,6 +122,29 @@ describe("mapCapture", () => {
 		expect(result).toEqual({ ok: true, successCount: 1, errorCount: 0 });
 		expect(stderrWrite).toHaveBeenCalledWith(expect.stringContaining("map_id=test_map"));
 		expect(stdoutWrite).toHaveBeenCalledWith(expect.stringContaining("1 succeeded, 0 failed"));
+	});
+
+	it.each([
+		["2026-02-15T10:30:00+00:00", [], "map_id=test_map"],
+		["2026-02-15T10:30:00+24:00", [[1]], "captured_at"],
+	])("uses captured_at validation in --dry-run (%s)", async (timestamp, exitCalls, message) => {
+		await writeFile(join(tempDir, "map.capture.json"), validSidecar("test.png", timestamp));
+		await writeFile(join(tempDir, "test.png"), TINY_PNG);
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+		try {
+			await mapCaptureCommand([
+				"--input-dir",
+				tempDir,
+				"--dry-run",
+				"--metadata-pattern",
+				"*.capture.json",
+			]);
+			expect(exit.mock.calls).toEqual(exitCalls);
+			expect(stderrWrite).toHaveBeenCalledWith(expect.stringContaining("map.capture.json:"));
+			expect(stderrWrite).toHaveBeenCalledWith(expect.stringContaining(message));
+		} finally {
+			exit.mockRestore();
+		}
 	});
 
 	it("reports invalid JSON gracefully", async () => {

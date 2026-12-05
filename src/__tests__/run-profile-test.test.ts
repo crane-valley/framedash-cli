@@ -298,6 +298,262 @@ describe("run-profile-test command", () => {
 		vi.useRealTimers();
 	});
 
+	it("retries the pre-run snapshot through cold-resume 503s, warns once, then launches", async () => {
+		vi.useFakeTimers();
+		const unavailable = new ApiError("API error: HTTP 503", 503, new Headers());
+		const get = vi
+			.fn()
+			.mockRejectedValueOnce(unavailable)
+			.mockRejectedValueOnce(unavailable)
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce(ingested);
+		const client = mockClient({ get });
+		vi.mocked(createClientModule.createClient).mockReturnValue(client);
+
+		const run = runProfileTest(["--command", "game", "--build-id", "cand"]).catch(
+			(e: unknown) => e,
+		);
+		await vi.runAllTimersAsync();
+		const outcome = await run;
+
+		expect(outcome).toBeUndefined();
+		expect(get).toHaveBeenCalledTimes(4);
+		expect(spawn).toHaveBeenCalledOnce();
+		const coldWarnings = vi
+			.mocked(loggerModule.warn)
+			.mock.calls.filter(([message]) => String(message).includes("resuming after an idle period"));
+		expect(coldWarnings).toHaveLength(1);
+		expect(loggerModule.error).not.toHaveBeenCalled();
+		vi.useRealTimers();
+	});
+
+	it("retries the pre-run snapshot after a client timeout and a refused connection", async () => {
+		vi.useFakeTimers();
+		const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+		const refused = new TypeError("fetch failed", {
+			cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+		});
+		const get = vi
+			.fn()
+			.mockRejectedValueOnce(timeout)
+			.mockRejectedValueOnce(refused)
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce(ingested);
+		const client = mockClient({ get });
+		vi.mocked(createClientModule.createClient).mockReturnValue(client);
+
+		const run = runProfileTest(["--command", "game", "--build-id", "cand"]).catch(
+			(e: unknown) => e,
+		);
+		await vi.runAllTimersAsync();
+		const outcome = await run;
+
+		expect(outcome).toBeUndefined();
+		expect(get).toHaveBeenCalledTimes(4);
+		expect(spawn).toHaveBeenCalledOnce();
+		expect(loggerModule.error).not.toHaveBeenCalled();
+		vi.useRealTimers();
+	});
+
+	it("fails closed before launch once the cold-resume retry budget is spent", async () => {
+		vi.useFakeTimers();
+		const { restore, spy } = expectExit();
+		const get = vi.fn().mockRejectedValue(new ApiError("API error: HTTP 503", 503, new Headers()));
+		const client = mockClient({ get });
+		vi.mocked(createClientModule.createClient).mockReturnValue(client);
+
+		const run = runProfileTest(["--command", "game", "--build-id", "cand"]).catch(
+			(e: unknown) => e,
+		);
+		await vi.runAllTimersAsync();
+		const outcome = await run;
+
+		expect((outcome as Error).message).toBe("process.exit");
+		expect(spy).toHaveBeenCalledWith(1);
+		expect(get).toHaveBeenCalledTimes(19);
+		expect(loggerModule.error).toHaveBeenCalledWith(
+			expect.stringContaining(
+				"Could not read the build's pre-run event count (API error: HTTP 503) after retrying for 180s. Aborting before launch",
+			),
+		);
+		expect(spawn).not.toHaveBeenCalled();
+		restore();
+		vi.useRealTimers();
+	});
+
+	it("does not retry a 4xx other than 429 on the pre-run snapshot", async () => {
+		const { restore } = expectExit();
+		const get = vi.fn().mockRejectedValue(new ApiError("API error: Not found", 404, new Headers()));
+		const client = mockClient({ get });
+		vi.mocked(createClientModule.createClient).mockReturnValue(client);
+
+		await expect(runProfileTest(["--command", "game", "--build-id", "cand"])).rejects.toThrow(
+			"process.exit",
+		);
+		expect(get).toHaveBeenCalledTimes(1);
+		expect(loggerModule.error).toHaveBeenCalledWith(
+			expect.stringContaining(
+				"Could not read the build's pre-run event count (API error: Not found). Aborting before launch",
+			),
+		);
+		expect(loggerModule.warn).not.toHaveBeenCalledWith(
+			expect.stringContaining("resuming after an idle period"),
+		);
+		expect(spawn).not.toHaveBeenCalled();
+		restore();
+	});
+
+	it("sends a 429 after a cold-resume 503 through the rate-limit retry", async () => {
+		vi.useFakeTimers();
+		const get = vi
+			.fn()
+			.mockRejectedValueOnce(new ApiError("API error: HTTP 503", 503, new Headers()))
+			.mockRejectedValueOnce(new ApiError("rate limited", 429, new Headers(), { retry_after: 1 }))
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce(ingested);
+		const client = mockClient({ get });
+		vi.mocked(createClientModule.createClient).mockReturnValue(client);
+
+		const run = runProfileTest(["--command", "game", "--build-id", "cand"]).catch(
+			(e: unknown) => e,
+		);
+		await vi.runAllTimersAsync();
+		const outcome = await run;
+
+		expect(outcome).toBeUndefined();
+		expect(get).toHaveBeenCalledTimes(4);
+		expect(loggerModule.warn).toHaveBeenCalledWith(
+			expect.stringContaining("Rate limited (429) reading the pre-run event count"),
+		);
+		expect(spawn).toHaveBeenCalledOnce();
+		vi.useRealTimers();
+	});
+
+	it("keeps the rate-limit failure for a non-retryable 429 after a cold-resume 503", async () => {
+		vi.useFakeTimers();
+		const { restore } = expectExit();
+		const get = vi
+			.fn()
+			.mockRejectedValueOnce(new ApiError("API error: HTTP 503", 503, new Headers()))
+			.mockRejectedValue(new ApiError("rate limited", 429, new Headers()));
+		const client = mockClient({ get });
+		vi.mocked(createClientModule.createClient).mockReturnValue(client);
+
+		const run = runProfileTest(["--command", "game", "--build-id", "cand"]).catch(
+			(e: unknown) => e,
+		);
+		await vi.runAllTimersAsync();
+		const outcome = await run;
+
+		expect((outcome as Error).message).toBe("process.exit");
+		expect(get).toHaveBeenCalledTimes(2);
+		expect(loggerModule.error).toHaveBeenCalledWith(
+			expect.stringContaining("temporarily unavailable"),
+		);
+		expect(spawn).not.toHaveBeenCalled();
+		restore();
+		vi.useRealTimers();
+	});
+
+	it("retries the gate comparison through a cold-resume 503 under --skip-wait", async () => {
+		vi.useFakeTimers();
+		const get = vi
+			.fn()
+			.mockRejectedValueOnce(new ApiError("API error: HTTP 503", 503, new Headers()))
+			.mockResolvedValueOnce(comparison([diff("frame_time", 3)]));
+		const client = mockClient({ get });
+		vi.mocked(createClientModule.createClient).mockReturnValue(client);
+
+		const run = runProfileTest([
+			"--command",
+			"game",
+			"--build-id",
+			"cand",
+			"--baseline",
+			"base",
+			"--threshold",
+			"5",
+			"--fail-on-regression",
+			"--skip-wait",
+		]).catch((e: unknown) => e);
+		await vi.runAllTimersAsync();
+		const outcome = await run;
+
+		expect(outcome).toBeUndefined();
+		expect(get).toHaveBeenCalledTimes(2);
+		expect(loggerModule.warn).toHaveBeenCalledWith(
+			expect.stringContaining("resuming after an idle period"),
+		);
+		expect(loggerModule.success).toHaveBeenCalledWith(
+			expect.stringContaining("No performance regression"),
+		);
+		expect(loggerModule.error).not.toHaveBeenCalled();
+		vi.useRealTimers();
+	});
+
+	it("exits 1 after the launch once the gate comparison retry budget is spent", async () => {
+		vi.useFakeTimers();
+		const { restore, spy } = expectExit();
+		const get = vi.fn().mockRejectedValue(new ApiError("API error: HTTP 503", 503, new Headers()));
+		const client = mockClient({ get });
+		vi.mocked(createClientModule.createClient).mockReturnValue(client);
+
+		const run = runProfileTest([
+			"--command",
+			"game",
+			"--build-id",
+			"cand",
+			"--baseline",
+			"base",
+			"--fail-on-regression",
+			"--skip-wait",
+		]).catch((e: unknown) => e);
+		await vi.runAllTimersAsync();
+		const outcome = await run;
+
+		expect((outcome as Error).message).toBe("process.exit");
+		expect(spy).toHaveBeenCalledWith(1);
+		expect(spawn).toHaveBeenCalledOnce();
+		expect(get).toHaveBeenCalledTimes(19);
+		expect(loggerModule.error).toHaveBeenCalledWith(
+			"API error: HTTP 503 (after retrying for 180s)",
+		);
+		restore();
+		vi.useRealTimers();
+	});
+
+	it("exits 1 with the API message and no retry when the gate comparison gets a 404", async () => {
+		const { restore, spy } = expectExit();
+		const message =
+			"API error: One or both build IDs had no perf-bearing events in the selected window. Run 'framedash builds' to list available builds.";
+		const get = vi
+			.fn()
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce(ingested)
+			.mockRejectedValue(new ApiError(message, 404, new Headers()));
+		const client = mockClient({ get });
+		vi.mocked(createClientModule.createClient).mockReturnValue(client);
+
+		await expect(
+			runProfileTest([
+				"--command",
+				"game",
+				"--build-id",
+				"cand",
+				"--baseline",
+				"base",
+				"--fail-on-regression",
+			]),
+		).rejects.toThrow("process.exit");
+		expect(spy).toHaveBeenCalledWith(1);
+		expect(get).toHaveBeenCalledTimes(3);
+		expect(loggerModule.error).toHaveBeenCalledWith(message);
+		expect(loggerModule.warn).not.toHaveBeenCalledWith(
+			expect.stringContaining("resuming after an idle period"),
+		);
+		restore();
+	});
+
 	it("surfaces an ingest poll failure while continuing to a successful ingest", async () => {
 		vi.useFakeTimers();
 		const get = vi

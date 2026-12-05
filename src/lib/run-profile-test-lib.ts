@@ -79,6 +79,56 @@ export async function withRateLimitRetry<T>(
 	}
 }
 
+// undici puts the socket or resolver code on the TypeError's cause. ENOTFOUND, TLS errors and
+// undici's "bad port" are left out: they point at a configuration problem that retrying cannot fix.
+const TRANSIENT_NETWORK_CODES = new Set([
+	"ECONNRESET",
+	"ECONNREFUSED",
+	"ECONNABORTED",
+	"ETIMEDOUT",
+	"EPIPE",
+	"EAI_AGAIN",
+	"ENETUNREACH",
+	"EHOSTUNREACH",
+	"UND_ERR_SOCKET",
+	"UND_ERR_CONNECT_TIMEOUT",
+]);
+
+export function isTransientRequestError(err: unknown): boolean {
+	if (err instanceof ApiError) return err.status >= 500;
+	if (err instanceof DOMException) return err.name === "TimeoutError";
+	if (!(err instanceof TypeError)) return false;
+	const code = (err.cause as { code?: unknown } | undefined)?.code;
+	return typeof code === "string" && TRANSIENT_NETWORK_CODES.has(code);
+}
+
+export interface TransientRetryOptions {
+	sleep: (ms: number) => Promise<void>;
+	now: () => number;
+	budgetMs: number;
+	delayMs: number;
+	onRetry?: (error: unknown) => void;
+}
+
+export async function withTransientRetry<T>(
+	fetchFn: () => Promise<T>,
+	options: TransientRetryOptions,
+): Promise<T> {
+	const startedAt = options.now();
+	while (true) {
+		try {
+			return await fetchFn();
+		} catch (err) {
+			const elapsedMs = options.now() - startedAt;
+			if (!isTransientRequestError(err) || elapsedMs + options.delayMs > options.budgetMs) {
+				throw err;
+			}
+			options.onRetry?.(err);
+			await options.sleep(options.delayMs);
+		}
+	}
+}
+
 export const ENV_BUILD_ID = "FRAMEDASH_BUILD_ID";
 export const ENV_GIT_BRANCH = "FRAMEDASH_GIT_BRANCH";
 export const ENV_GIT_COMMIT = "FRAMEDASH_GIT_COMMIT";
