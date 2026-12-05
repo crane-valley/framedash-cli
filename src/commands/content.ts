@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
-import { buildContentPath } from "@framedash/api-client";
+import { fetchContentPage } from "@framedash/api-client";
+import { parsePositiveInt } from "../lib/config.js";
 import { formatOutput } from "../lib/formatters.js";
-import { error, log, success } from "../lib/logger.js";
+import { error, log, success, warn } from "../lib/logger.js";
 import { runCommand, withSubcommands } from "../lib/run-command.js";
 
 const HELP = `Usage: framedash content <subcommand> [options]
@@ -26,18 +27,61 @@ export const content = withSubcommands("content", HELP, {
 	delete: contentDelete,
 });
 
+const LIST_HELP = `Usage: framedash content list [--type <content-type>] [--limit <n>] [--offset <n>] [--format json|table|csv] [global options]
+
+Lists content entries ordered by content type, display name, then content ID.
+One request returns at most --limit entries (1-1000, default 1000), after
+skipping --offset entries (default 0). When more entries exist, a warning on
+stderr gives the --offset for the next page.`;
+
+const MAX_CONTENT_LIST_LIMIT = 1000;
+
 async function contentList(args: string[]): Promise<void> {
 	await runCommand(
 		{
 			args,
-			help: "Usage: framedash content list [--type <content-type>] [--format json|table|csv] [global options]",
-			options: { type: { type: "string" } },
+			help: LIST_HELP,
+			options: {
+				type: { type: "string" },
+				limit: { type: "string" },
+				offset: { type: "string" },
+			},
 		},
 		async ({ client, config, values }) => {
-			const data = await client.get(buildContentPath({ type: values.type as string | undefined }));
-			log(formatOutput(data, config.format));
+			const limit = values.limit === undefined ? undefined : parseLimit(values.limit as string);
+			const offset = values.offset === undefined ? undefined : parseOffset(values.offset as string);
+			const page = await fetchContentPage(client, {
+				type: values.type as string | undefined,
+				limit,
+				offset,
+			});
+			log(formatOutput(page.data, config.format));
+			if (page.hasMore) {
+				const next = (offset ?? 0) + (Array.isArray(page.data) ? page.data.length : 0);
+				warn(
+					`More content entries exist. Run again with --offset ${next} for the next page, or narrow the list with --type.`,
+				);
+			}
 		},
 	);
+}
+
+function parseLimit(value: string): number {
+	const limit = parsePositiveInt(value, "limit");
+	if (limit > MAX_CONTENT_LIST_LIMIT) {
+		error(`--limit must be at most ${MAX_CONTENT_LIST_LIMIT}, got: ${value}`);
+		process.exit(1);
+	}
+	return limit;
+}
+
+function parseOffset(value: string): number {
+	const offset = /^\d+$/.test(value) ? Number(value) : Number.NaN;
+	if (!Number.isSafeInteger(offset)) {
+		error(`--offset must be a non-negative integer, got: ${value}`);
+		process.exit(1);
+	}
+	return offset;
 }
 
 async function contentImport(args: string[]): Promise<void> {

@@ -71,7 +71,7 @@ Project-scoped commands such as `dashboard` also require a project ID from
 `--project-id` or `FRAMEDASH_PROJECT_ID`. The `auth` command only requires an
 API key.
 
-For the local examples below, keep the API key in `../../framedash.key` and set
+For the local examples below, keep the API key in `./framedash.key` and set
 `FRAMEDASH_PROJECT_ID` to the target project UUID before running project-scoped
 commands.
 
@@ -81,23 +81,34 @@ export FRAMEDASH_PROJECT_ID="<project-uuid>"
 
 ## Usage
 
-Build the CLI workspace and its dependencies from the repository root:
+Requires Node.js `>=22.0.0`.
+
+Install globally:
 
 ```bash
-pnpm --filter @framedash/cli... build
+npm install -g @framedash/cli
+framedash <command>
 ```
 
-After completing the Environment setup, run these commands from `packages/cli`:
+Or run without installing:
 
 ```bash
-cd packages/cli
+npx @framedash/cli <command>
+```
 
-node . --help
-node . auth --api-key-file ../../framedash.key
-cat ../../framedash.key | node . auth --api-key-file -
-node . dashboard --api-key-file ../../framedash.key --format json
-node . dashboard --api-key-file ../../framedash.key --format table
-node . dashboard --api-key-file ../../framedash.key --format csv
+Run `framedash <command> --help` for command-specific options. Global options:
+`--api-key`, `--api-key-file`, `--project-id`, `--base-url`, `--format`,
+`-h`/`--help`, `-v`/`--version`.
+
+Examples:
+
+```bash
+framedash --help
+framedash auth --api-key-file ./framedash.key
+cat ./framedash.key | framedash auth --api-key-file -
+framedash dashboard --api-key-file ./framedash.key --format json
+framedash dashboard --api-key-file ./framedash.key --format table
+framedash dashboard --api-key-file ./framedash.key --format csv
 ```
 
 ## CI performance gating
@@ -135,4 +146,27 @@ Run these commands from `packages/cli`:
 pnpm build      # Compile TypeScript
 pnpm test       # Run tests
 pnpm type-check # Type check
+```
+
+### Running from the monorepo
+
+Build the CLI workspace and its dependencies from the repository root:
+
+```bash
+pnpm --filter @framedash/cli... build
+```
+
+After building, keep the API key in `../../framedash.key` (and set
+`FRAMEDASH_PROJECT_ID` for project-scoped commands), then run from
+`packages/cli`:
+
+```bash
+cd packages/cli
+
+node . --help
+node . auth --api-key-file ../../framedash.key
+cat ../../framedash.key | node . auth --api-key-file -
+node . dashboard --api-key-file ../../framedash.key --format json
+node . dashboard --api-key-file ../../framedash.key --format table
+node . dashboard --api-key-file ../../framedash.key --format csv
 ```

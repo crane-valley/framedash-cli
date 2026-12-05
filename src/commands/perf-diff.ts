@@ -1,4 +1,6 @@
 import { buildBuildComparePath } from "@framedash/api-client";
+import { readOrExit } from "../lib/cold-resume-retry.js";
+import { createClient } from "../lib/create-client.js";
 import { formatOutput } from "../lib/formatters.js";
 import { error, info, log, success } from "../lib/logger.js";
 import {
@@ -27,7 +29,7 @@ export async function perfDiff(args: string[]): Promise<void> {
 				"fail-on-regression": { type: "boolean" },
 			},
 		},
-		async ({ client, config, values }) => {
+		async ({ config, values }) => {
 			// Trim so the local equality/required checks match the server (the route
 			// trims too) and a stray-whitespace build id does not waste an API round-trip.
 			const baseline = (values.baseline as string | undefined)?.trim();
@@ -72,16 +74,22 @@ export async function perfDiff(args: string[]): Promise<void> {
 				}
 			}
 
-			const comparison = await client.get<ApiBuildComparison>(
-				client.projectPath(
-					buildBuildComparePath({
-						baseline,
-						candidate,
-						days: values.days as string | undefined,
-						mapId: values.map as string | undefined,
-						platform: values.platform as string | undefined,
-						fresh: true,
-					}),
+			// The default client exits on an API error before the retry could see it.
+			const client = createClient(config.baseUrl, config.credential, config.projectId, {
+				throwOnError: true,
+			});
+			const comparison = await readOrExit("the build comparison", () =>
+				client.get<ApiBuildComparison>(
+					client.projectPath(
+						buildBuildComparePath({
+							baseline,
+							candidate,
+							days: values.days as string | undefined,
+							mapId: values.map as string | undefined,
+							platform: values.platform as string | undefined,
+							fresh: true,
+						}),
+					),
 				),
 			);
 

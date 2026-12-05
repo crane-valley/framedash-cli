@@ -1,4 +1,5 @@
-import { ApiClient, ApiError } from "@framedash/api-client";
+import { ApiClient, ApiError, type ApiSuccessEnvelope } from "@framedash/api-client";
+import { apiErrorMessage } from "./api-error-message.js";
 import type { CliCredential } from "./config.js";
 import { error } from "./logger.js";
 import { OAuthLoginRequiredError, OAuthTokenManager } from "./oauth/manager.js";
@@ -38,25 +39,7 @@ export function getSharedOAuthManager(
 }
 
 function printAndExit(err: ApiError): never {
-	if (err.status === 429) {
-		const retryAfter = err.retryAfter;
-		if (retryAfter !== undefined) {
-			error(`Rate limit exceeded (429). Retry after ${retryAfter}s.`);
-		} else {
-			const reset = err.headers.get("X-RateLimit-Reset");
-			const resetNum = reset ? Number(reset) : Number.NaN;
-			// The server (apps/web/src/lib/api-rate-limit.ts, setRateLimitHeaders)
-			// emits this header as a millisecond unix timestamp, not seconds --
-			// parse it directly, no *1000 conversion.
-			const resetStr =
-				!Number.isNaN(resetNum) && resetNum > 0
-					? new Date(resetNum).toLocaleTimeString()
-					: "unknown";
-			error(`Rate limit exceeded (429). Resets at ${resetStr}.`);
-		}
-	} else {
-		error(err.message);
-	}
+	error(apiErrorMessage(err));
 	process.exit(1);
 }
 
@@ -125,6 +108,10 @@ class OAuthApiClient extends ApiClient {
 
 	override async get<T = unknown>(path: string): Promise<T> {
 		return this.execute((client) => client.get<T>(path));
+	}
+
+	override async getEnvelope<T = unknown>(path: string): Promise<ApiSuccessEnvelope<T>> {
+		return this.execute((client) => client.getEnvelope<T>(path));
 	}
 
 	override async post<T = unknown>(path: string, body?: unknown): Promise<T> {

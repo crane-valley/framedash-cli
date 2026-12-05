@@ -9,12 +9,14 @@ import {
 	ENV_GIT_COMMIT,
 	ENV_TEST_SCENARIO,
 	hasIngestedBuild,
+	isTransientRequestError,
 	isValidRetryAfter,
 	planTreeKill,
 	resolveProfileIdentity,
 	validateSeconds,
 	waitForIngest,
 	withRateLimitRetry,
+	withTransientRetry,
 } from "./run-profile-test-lib.js";
 
 describe("isValidRetryAfter", () => {
@@ -134,6 +136,113 @@ describe("withRateLimitRetry", () => {
 		await expect(withRateLimitRetry(fetchFn, { sleep })).rejects.toThrow("boom");
 		expect(fetchFn).toHaveBeenCalledTimes(1);
 		expect(sleep).not.toHaveBeenCalled();
+	});
+});
+
+function fetchFailed(code?: string): TypeError {
+	const cause = Object.assign(new Error("connect failed"), code ? { code } : {});
+	return new TypeError("fetch failed", { cause });
+}
+
+describe("isTransientRequestError", () => {
+	it("treats a 5xx ApiError as transient and a 4xx, including 429, as not", () => {
+		for (const status of [500, 502, 503, 504]) {
+			expect(isTransientRequestError(new ApiError("server", status, new Headers()))).toBe(true);
+		}
+		for (const status of [400, 401, 403, 404, 429]) {
+			expect(isTransientRequestError(new ApiError("client", status, new Headers()))).toBe(false);
+		}
+	});
+
+	it("treats the client's fetch timeout as transient", () => {
+		const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+		expect(isTransientRequestError(timeout)).toBe(true);
+		expect(isTransientRequestError(new DOMException("aborted", "AbortError"))).toBe(false);
+	});
+
+	it("treats a dropped or refused connection as transient, but not a DNS miss or other errors", () => {
+		expect(isTransientRequestError(fetchFailed("ECONNREFUSED"))).toBe(true);
+		expect(isTransientRequestError(fetchFailed("ECONNRESET"))).toBe(true);
+		expect(isTransientRequestError(fetchFailed("UND_ERR_SOCKET"))).toBe(true);
+		expect(isTransientRequestError(fetchFailed("ENOTFOUND"))).toBe(false);
+		expect(isTransientRequestError(fetchFailed())).toBe(false);
+		expect(isTransientRequestError(new TypeError("Cannot read property"))).toBe(false);
+		expect(isTransientRequestError(new Error("503 from API"))).toBe(false);
+	});
+});
+
+describe("withTransientRetry", () => {
+	function fakeClock() {
+		let t = 0;
+		return {
+			now: () => t,
+			advance: (ms: number) => {
+				t += ms;
+			},
+			sleep: vi.fn(async (ms: number) => {
+				t += ms;
+			}),
+		};
+	}
+
+	it("retries transient failures after a fixed delay, then returns the value", async () => {
+		const clock = fakeClock();
+		const onRetry = vi.fn();
+		const fetchFn = vi
+			.fn()
+			.mockRejectedValueOnce(new ApiError("unavailable", 503, new Headers()))
+			.mockRejectedValueOnce(fetchFailed("ECONNRESET"))
+			.mockResolvedValueOnce("ok");
+
+		const result = await withTransientRetry(fetchFn, {
+			sleep: clock.sleep,
+			now: clock.now,
+			budgetMs: 180_000,
+			delayMs: 10_000,
+			onRetry,
+		});
+
+		expect(result).toBe("ok");
+		expect(fetchFn).toHaveBeenCalledTimes(3);
+		expect(clock.sleep.mock.calls).toEqual([[10_000], [10_000]]);
+		expect(onRetry).toHaveBeenCalledTimes(2);
+	});
+
+	it("re-throws a non-transient error on the first attempt without sleeping", async () => {
+		const clock = fakeClock();
+		const notFound = new ApiError("not found", 404, new Headers());
+		const fetchFn = vi.fn().mockRejectedValue(notFound);
+
+		await expect(
+			withTransientRetry(fetchFn, {
+				sleep: clock.sleep,
+				now: clock.now,
+				budgetMs: 180_000,
+				delayMs: 10_000,
+			}),
+		).rejects.toBe(notFound);
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+		expect(clock.sleep).not.toHaveBeenCalled();
+	});
+
+	it("counts each attempt's own duration and stops before starting past the budget", async () => {
+		const clock = fakeClock();
+		const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+		const fetchFn = vi.fn(async () => {
+			clock.advance(30_000);
+			throw timeout;
+		});
+
+		await expect(
+			withTransientRetry(fetchFn, {
+				sleep: clock.sleep,
+				now: clock.now,
+				budgetMs: 180_000,
+				delayMs: 10_000,
+			}),
+		).rejects.toBe(timeout);
+		expect(fetchFn).toHaveBeenCalledTimes(5);
+		expect(clock.now()).toBe(190_000);
 	});
 });
 

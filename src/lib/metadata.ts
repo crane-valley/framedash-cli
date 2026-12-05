@@ -36,7 +36,9 @@ export const mapCaptureMetadataSchema = z
 		build_id: z.string().max(255).optional(),
 		// Zod 4.6 stopped accepting minute precision by default; earlier releases accepted it.
 		captured_at: z
-			.union([z.string().datetime(), z.string().datetime({ precision: -1 })])
+			.union([z.iso.datetime({ offset: true }), z.iso.datetime({ offset: true, precision: -1 })], {
+				error: "captured_at must be an ISO 8601 datetime with Z or a UTC offset (+HH:MM or -HH:MM)",
+			})
 			.optional(),
 		up_axis: z.enum(["y", "z"]).optional(),
 	})

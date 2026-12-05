@@ -16,14 +16,24 @@ name: Release
 # private monorepo (crane-valley/framedash); edit it there, not here.
 #
 # ONE-TIME OWNER SETUP (required before the first dry_run=false run):
-#   On npmjs.com, for THIS package -> Settings -> Trusted Publisher -> add a
-#   GitHub Actions publisher:
+#   On npmjs.com, for THIS package -> Settings -> Trusted Publisher: a publisher
+#   cannot be edited, so delete any existing one, then add a GitHub Actions
+#   publisher:
 #     Organization or user : crane-valley
 #     Repository           : <this mirror repo, e.g. framedash-cli>
 #     Workflow filename    : release.yml
+#     Environment name     : npm-publish
 #     Allowed actions      : npm publish
+#   npm expires a new publisher unless a publish through it succeeds within 2
+#   days, and dry_run=true publishes nothing: add it when a release is ready and
+#   run this workflow with dry_run=false within those 2 days.
 #   (A trusted publisher can only be added to a package that already exists, so
 #   the initial 0.1.0 publish was token-based; 0.1.1+ uses OIDC here.)
+#   In THIS repo -> Settings -> Environments, create `npm-publish` with
+#   deployment branches restricted to `main`. The ref checks inside the jobs
+#   are part of this file, so a branch can edit them away; the Environment's
+#   branch policy and npm's environment binding are enforced by GitHub and npm,
+#   outside anything a branch controls.
 
 on:
   workflow_dispatch:
@@ -102,6 +112,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: npm-publish
     permissions:
       contents: read
       id-token: write

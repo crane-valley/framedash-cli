@@ -9,6 +9,7 @@ vi.mock("../lib/logger.js", () => ({
 	log: vi.fn(),
 	error: vi.fn(),
 	success: vi.fn(),
+	warn: vi.fn(),
 }));
 
 vi.mock("../lib/create-client.js", () => ({
@@ -21,6 +22,7 @@ import * as loggerModule from "../lib/logger.js";
 function mockClient(overrides: Partial<ApiClient> = {}): ApiClient {
 	return {
 		get: vi.fn(),
+		getEnvelope: vi.fn(),
 		post: vi.fn(),
 		patch: vi.fn(),
 		delete: vi.fn(),
@@ -52,26 +54,65 @@ describe("content command", () => {
 	});
 
 	describe("list", () => {
-		it("calls GET /api/v1/content without filter", async () => {
-			const entries = [{ id: "c1", contentType: "item", contentId: "sword" }];
-			const client = mockClient({ get: vi.fn().mockResolvedValue(entries) });
+		function listClient(envelope: unknown) {
+			const client = mockClient({ getEnvelope: vi.fn().mockResolvedValue(envelope) });
 			vi.mocked(createClientModule.createClient).mockReturnValue(client);
+			return client;
+		}
+
+		it("sends today's request and prints the entries", async () => {
+			const entries = [{ id: "c1", contentType: "item", contentId: "sword" }];
+			const client = listClient({ success: true, data: entries });
 
 			await content(["list"]);
 
-			expect(client.get).toHaveBeenCalledWith("/api/v1/content");
+			expect(client.getEnvelope).toHaveBeenCalledTimes(1);
+			expect(client.getEnvelope).toHaveBeenCalledWith("/api/v1/content");
 			expect(loggerModule.log).toHaveBeenCalledWith(JSON.stringify(entries, null, 2));
+			expect(loggerModule.warn).not.toHaveBeenCalled();
 		});
 
 		it("passes --type as query parameter", async () => {
-			const client = mockClient({ get: vi.fn().mockResolvedValue([]) });
-			vi.mocked(createClientModule.createClient).mockReturnValue(client);
+			const client = listClient({ success: true, data: [], has_more: false });
 
 			await content(["list", "--type", "weapon"]);
 
-			expect(client.get).toHaveBeenCalledWith(
-				expect.stringContaining("/api/v1/content?type=weapon"),
-			);
+			expect(client.getEnvelope).toHaveBeenCalledWith("/api/v1/content?type=weapon");
+		});
+
+		it("passes --limit and --offset only when given", async () => {
+			const client = listClient({ success: true, data: [], has_more: false });
+
+			await content(["list", "--limit", "50", "--offset", "100"]);
+
+			expect(client.getEnvelope).toHaveBeenCalledWith("/api/v1/content?limit=50&offset=100");
+		});
+
+		it("warns on stderr with the next offset when the server reports more entries", async () => {
+			const entries = [{ contentId: "a" }, { contentId: "b" }];
+			listClient({ success: true, data: entries, has_more: true });
+
+			await content(["list", "--limit", "2", "--offset", "10"]);
+
+			expect(loggerModule.log).toHaveBeenCalledWith(JSON.stringify(entries, null, 2));
+			expect(loggerModule.warn).toHaveBeenCalledOnce();
+			expect(loggerModule.warn).toHaveBeenCalledWith(expect.stringContaining("--offset 12"));
+		});
+
+		it.each([
+			["--limit=0"],
+			["--limit=1001"],
+			["--offset=-1"],
+			["--offset=abc"],
+		])("rejects %s before sending a request", async (flag) => {
+			const client = listClient({ success: true, data: [] });
+			const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {
+				throw new Error("process.exit");
+			}) as never);
+
+			await expect(content(["list", flag])).rejects.toThrow("process.exit");
+			expect(client.getEnvelope).not.toHaveBeenCalled();
+			exitSpy.mockRestore();
 		});
 	});
 

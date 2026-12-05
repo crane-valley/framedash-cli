@@ -171,6 +171,35 @@ describe("createClient", () => {
 		expect(requestHeader(retryInit, "Authorization")).toBe("Bearer fdat_test_refreshed");
 	});
 
+	it("reads the envelope through the same token flow as get, including the 401 refresh", async () => {
+		const credential = oauthCredential(3_600_000);
+		await saveStoredEntry(ORIGIN, credential.entry);
+		let apiCalls = 0;
+		const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+			if (String(url).endsWith("/api/oauth/token")) return tokenSuccess();
+			apiCalls++;
+			return apiCalls === 1
+				? apiError(401, "unauthorized")
+				: new Response(JSON.stringify({ success: true, data: [], has_more: true }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+		});
+		vi.stubGlobal("fetch", fetchMock);
+		const client = createClient(BASE_URL, credential, "proj-1");
+
+		await expect(client.getEnvelope("/api/v1/content")).resolves.toEqual({
+			success: true,
+			data: [],
+			has_more: true,
+		});
+
+		const apiInits = fetchMock.mock.calls
+			.filter(([url]) => !String(url).endsWith("/api/oauth/token"))
+			.map(([, init]) => requestHeader(init, "Authorization"));
+		expect(apiInits).toEqual(["Bearer fdat_test_current", "Bearer fdat_test_refreshed"]);
+	});
+
 	it("exits with a re-login instruction when refresh returns invalid_grant, clearing the entry", async () => {
 		await saveStoredEntry(ORIGIN, oauthCredential(0).entry);
 		const fetchMock = vi.fn(async (url: string) => {
