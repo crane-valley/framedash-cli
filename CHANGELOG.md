@@ -6,6 +6,17 @@ All notable changes to `@framedash/cli` are documented here. This project follow
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-20
+
+### Added
+
+- `run-diff` accepts UE5 subsystem Tick captures. Use the same capture method
+  for the baseline, repeat and candidate. Mixing Unity and UE5 is rejected.
+
+### Fixed
+
+- Strip trailing slashes from the map upload base URL in linear time.
+
 ## [0.2.3] - 2026-12-05
 
 ### Added

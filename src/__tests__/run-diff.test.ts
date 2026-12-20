@@ -322,3 +322,64 @@ it("rejects a quantile spanning multiple histogram bins despite feasible frame t
 	});
 	await expect(runDiff(["--baseline", BASE, "--candidate", CANDIDATE])).rejects.toThrow("response");
 });
+
+it.each([
+	"Test/D3D12",
+	"Development/D3D12",
+])("accepts UE5 %s on all three runs", async (configuration) => {
+	const repeatId = "c3333333-3333-4333-8333-333333333333";
+	const result = comparable(repeatId);
+	for (const run of [result.baseline, result.candidate, result.repeat]) {
+		if (!run?.metadata) throw new Error("Missing fixture metadata");
+		run.metadata.method = "ue5-subsystem-tick-v1";
+		run.metadata.configuration = configuration;
+		run.metadata.engineVersion = "5.8.4-0+UE5";
+		run.metadata.platform = "Windows";
+	}
+	get.mockResolvedValue(result);
+	await runDiff(["--baseline", BASE, "--candidate", CANDIDATE, "--repeat", repeatId]);
+	expect(log).toHaveBeenCalledWith(expect.stringContaining("ue5-subsystem-tick-v1"));
+	expect(process.exitCode ?? 0).toBe(0);
+});
+
+it("rejects Development and Test mixing in the repeat", async () => {
+	const repeatId = "c3333333-3333-4333-8333-333333333333";
+	const baseline = completeRun(BASE);
+	const candidate = completeRun(CANDIDATE);
+	const repeat = completeRun(repeatId);
+	for (const run of [baseline, candidate, repeat]) {
+		run.metadata.method = "ue5-subsystem-tick-v1";
+		run.metadata.configuration = "Development/D3D12";
+	}
+	repeat.metadata.configuration = "Test/D3D12";
+	const result = comparePerformanceRuns(baseline, candidate, repeat);
+	expect(result.reasons).toContain("repeat_condition_mismatch:configuration");
+	get.mockResolvedValue({ ...result, windowDays: 7 });
+	await runDiff(["--baseline", BASE, "--candidate", CANDIDATE, "--repeat", repeatId]);
+	expect(process.exitCode).toBe(2);
+	expect(log).toHaveBeenCalledWith(
+		expect.stringContaining("repeat_condition_mismatch:configuration"),
+	);
+});
+
+it("reports a mixed-method comparison as inconclusive and rejects a forged success", async () => {
+	const baseline = completeRun(BASE);
+	const candidate = completeRun(CANDIDATE);
+	candidate.metadata.method = "ue5-subsystem-tick-v1";
+	get.mockResolvedValue({ ...comparePerformanceRuns(baseline, candidate), windowDays: 7 });
+	await runDiff(["--baseline", BASE, "--candidate", CANDIDATE]);
+	expect(process.exitCode).toBe(2);
+	expect(log).toHaveBeenCalledWith(expect.stringContaining("candidate_condition_mismatch:method"));
+	get.mockResolvedValue({ ...comparable(), candidate });
+	await expect(runDiff(["--baseline", BASE, "--candidate", CANDIDATE])).rejects.toThrow("response");
+});
+
+it("rejects unknown methods even if both runs claim the same method", async () => {
+	const data = comparable();
+	for (const run of [data.baseline, data.candidate]) {
+		if (!run.metadata) throw new Error("Missing fixture metadata");
+		run.metadata.method = "ue5-subsystem-tick-v2";
+	}
+	get.mockResolvedValue(data);
+	await expect(runDiff(["--baseline", BASE, "--candidate", CANDIDATE])).rejects.toThrow("response");
+});

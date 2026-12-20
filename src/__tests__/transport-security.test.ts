@@ -152,6 +152,23 @@ describe("uploadMapCapture transport security", () => {
 		expect(headers.Authorization).toBeUndefined();
 	});
 
+	it("strips every trailing slash from the base URL", async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValue(
+				fakeResponse({ status: 200, body: { success: true, mapId: "m", action: "created" } }),
+			);
+		vi.stubGlobal("fetch", fetchMock);
+		await uploadMapCapture({
+			metadata,
+			imagePath: "map-1.png",
+			credential: { kind: "api-key", apiKey: "fd_admin_test" },
+			projectId: "proj-1",
+			baseUrl: "https://app.framedash.dev///",
+		});
+		expect(fetchMock.mock.calls[0]?.[0]).toBe("https://app.framedash.dev/api/v1/maps/upload");
+	});
+
 	it("refuses to follow a redirect and sends redirect:manual + abort signal", async () => {
 		const fetchMock = vi.fn().mockResolvedValue(fakeResponse({ status: 302 }));
 		vi.stubGlobal("fetch", fetchMock);

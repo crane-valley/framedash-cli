@@ -3,7 +3,7 @@ import {
 	isPerformanceRunId,
 	PERFORMANCE_RUN_HITCH_THRESHOLDS,
 	PERFORMANCE_RUN_MAX_SAMPLES,
-	PERFORMANCE_RUN_METHOD,
+	PERFORMANCE_RUN_METHODS,
 	PERFORMANCE_RUN_MIN_SAMPLES,
 	type PerformanceRunComparison,
 	performanceHistogramBounds,
@@ -52,7 +52,7 @@ const metadata = z.looseObject({
 	platform: label,
 	engineVersion: label,
 	sdkVersion: label,
-	method: z.literal(PERFORMANCE_RUN_METHOD),
+	method: z.enum(PERFORMANCE_RUN_METHODS),
 	warmupFrames: z.number().int().min(0).max(60000),
 	targetFrames: count.min(PERFORMANCE_RUN_MIN_SAMPLES),
 });
