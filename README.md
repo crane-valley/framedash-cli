@@ -33,9 +33,15 @@ without opening the dashboard by running `framedash maps list` and
 ## Per-frame run pilot
 
 `run-diff --baseline <uuid> --candidate <uuid> [--repeat <uuid>]` is added in CLI
-0.1.11. It reads opt-in Unity captures from the last seven days and requires
-Unity SDK 0.1.8 capture plus the matching web endpoint. CLI 0.1.10 and earlier
-do not contain this command. COPPA-enabled organizations cannot use this pilot.
+0.1.11. It reads opt-in captures from the last seven days. Unity capture requires
+Unity SDK 0.1.8 or later. UE5 Win64 Development or Test capture requires a matching SDK, server,
+API client and CLI that support `ue5-subsystem-tick-v1`. Older Unity-only CLIs
+can reject UE5 responses. Use the same method, engine version, SDK version,
+platform and measurement conditions across all runs, including the repeat.
+Keep the build configuration and RHI fixed. Development/D3D12 and Test/D3D12
+are different conditions even for the same game.
+CLI 0.1.10 and earlier do not contain this command. COPPA-enabled organizations
+cannot use this pilot.
 Use `--format json` for the complete sample, hitch and condition evidence.
 Exit 0 means comparable, 2 means inconclusive, and 1 means a command/API error.
 It reports quantile intervals and does not apply a regression gate. Existing
@@ -71,9 +77,13 @@ Project-scoped commands such as `dashboard` also require a project ID from
 `--project-id` or `FRAMEDASH_PROJECT_ID`. The `auth` command only requires an
 API key.
 
-For the local examples below, keep the API key in `./framedash.key` and set
-`FRAMEDASH_PROJECT_ID` to the target project UUID before running project-scoped
-commands.
+For the local examples below, keep the API key in `~/.config/framedash/api.key`,
+outside any project or working tree, and make it readable only by you
+(`chmod 600 ~/.config/framedash/api.key` on POSIX). A key file inside the
+repository can be committed by accident. In PowerShell, use
+`$HOME\.config\framedash\api.key` because the CLI does not expand `~` itself.
+Set `FRAMEDASH_PROJECT_ID` to the target project UUID before running
+project-scoped commands.
 
 ```bash
 export FRAMEDASH_PROJECT_ID="<project-uuid>"
@@ -104,11 +114,11 @@ Examples:
 
 ```bash
 framedash --help
-framedash auth --api-key-file ./framedash.key
-cat ./framedash.key | framedash auth --api-key-file -
-framedash dashboard --api-key-file ./framedash.key --format json
-framedash dashboard --api-key-file ./framedash.key --format table
-framedash dashboard --api-key-file ./framedash.key --format csv
+framedash auth --api-key-file ~/.config/framedash/api.key
+cat ~/.config/framedash/api.key | framedash auth --api-key-file -
+framedash dashboard --api-key-file ~/.config/framedash/api.key --format json
+framedash dashboard --api-key-file ~/.config/framedash/api.key --format table
+framedash dashboard --api-key-file ~/.config/framedash/api.key --format csv
 ```
 
 ## CI performance gating
@@ -156,17 +166,17 @@ Build the CLI workspace and its dependencies from the repository root:
 pnpm --filter @framedash/cli... build
 ```
 
-After building, keep the API key in `../../framedash.key` (and set
-`FRAMEDASH_PROJECT_ID` for project-scoped commands), then run from
+After building, keep the API key in `~/.config/framedash/api.key` as above
+(and set `FRAMEDASH_PROJECT_ID` for project-scoped commands), then run from
 `packages/cli`:
 
 ```bash
 cd packages/cli
 
 node . --help
-node . auth --api-key-file ../../framedash.key
-cat ../../framedash.key | node . auth --api-key-file -
-node . dashboard --api-key-file ../../framedash.key --format json
-node . dashboard --api-key-file ../../framedash.key --format table
-node . dashboard --api-key-file ../../framedash.key --format csv
+node . auth --api-key-file ~/.config/framedash/api.key
+cat ~/.config/framedash/api.key | node . auth --api-key-file -
+node . dashboard --api-key-file ~/.config/framedash/api.key --format json
+node . dashboard --api-key-file ~/.config/framedash/api.key --format table
+node . dashboard --api-key-file ~/.config/framedash/api.key --format csv
 ```

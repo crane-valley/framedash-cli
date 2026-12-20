@@ -7,6 +7,7 @@ import { runCommand } from "../lib/run-command.js";
 const HELP = `Usage: framedash run-diff --baseline <run-uuid> --candidate <run-uuid> [options]
 
 Compare bounded per-frame runs from the last 7 days. Requires analytics:read.
+Use the same capture method for all runs (Unity Update or UE5 subsystem Tick).
   --baseline <uuid>  Baseline run ID (not a build ID)
   --candidate <uuid> Candidate run ID
   --repeat <uuid>    Unchanged repeat of the baseline build and commit

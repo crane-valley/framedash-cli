@@ -62,7 +62,9 @@ export async function uploadMapCapture(opts: UploadOptions): Promise<UploadResul
 	// Trim trailing slashes (as ApiClient does) so a base URL like
 	// "https://host/" does not produce "https://host//api/..." -- the app would
 	// 308-redirect the double slash, which redirect:"manual" below now rejects.
-	const base = opts.baseUrl.replace(/\/+$/, "");
+	let baseEnd = opts.baseUrl.length;
+	while (baseEnd > 0 && opts.baseUrl[baseEnd - 1] === "/") baseEnd--;
+	const base = opts.baseUrl.slice(0, baseEnd);
 	const url = `${base}/api/v1/maps/upload`;
 
 	const send = async (forceRefresh: boolean): Promise<Response> => {
