@@ -1,4 +1,6 @@
 import { buildBuildsPath } from "@framedash/api-client";
+import { readOrExit } from "../lib/cold-resume-retry.js";
+import { createClient } from "../lib/create-client.js";
 import { formatOutput } from "../lib/formatters.js";
 import { log } from "../lib/logger.js";
 import { runCommand } from "../lib/run-command.js";
@@ -12,9 +14,14 @@ export async function builds(args: string[]): Promise<void> {
 				days: { type: "string" },
 			},
 		},
-		async ({ client, config, values }) => {
-			const data = await client.get(
-				client.projectPath(buildBuildsPath({ days: values.days as string | undefined })),
+		async ({ config, values }) => {
+			const client = createClient(config.baseUrl, config.credential, config.projectId, {
+				throwOnError: true,
+			});
+			const data = await readOrExit("the build list", () =>
+				client.get(
+					client.projectPath(buildBuildsPath({ days: values.days as string | undefined })),
+				),
 			);
 			log(formatOutput(data, config.format));
 		},

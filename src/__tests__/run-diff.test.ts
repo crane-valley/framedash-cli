@@ -1,11 +1,16 @@
-import { type ApiClient, comparePerformanceRuns, type PerformanceRun } from "@framedash/api-client";
+import {
+	type ApiClient,
+	ApiError,
+	comparePerformanceRuns,
+	type PerformanceRun,
+} from "@framedash/api-client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runDiff } from "../commands/run-diff.js";
 import { createClient } from "../lib/create-client.js";
-import { log } from "../lib/logger.js";
+import { log, warn } from "../lib/logger.js";
 
 vi.mock("../lib/create-client.js", () => ({ createClient: vi.fn() }));
-vi.mock("../lib/logger.js", () => ({ log: vi.fn(), error: vi.fn() }));
+vi.mock("../lib/logger.js", () => ({ log: vi.fn(), error: vi.fn(), warn: vi.fn() }));
 const BASE = "a1111111-1111-4111-8111-111111111111";
 const CANDIDATE = "b2222222-2222-4222-8222-222222222222";
 const get = vi.fn();
@@ -64,7 +69,9 @@ beforeEach(() => {
 	} as unknown as ApiClient);
 });
 afterEach(() => {
+	vi.useRealTimers();
 	vi.unstubAllEnvs();
+	get.mockReset();
 	process.exitCode = 0;
 });
 
@@ -82,6 +89,25 @@ it("prints inconclusive evidence and returns a distinct non-success exit code", 
 	);
 	expect(log).toHaveBeenCalledWith(expect.stringContaining("baseline_not_complete"));
 	expect(process.exitCode).toBe(2);
+});
+it("retries the comparison through a cold-resume 503 and a timeout, warns once, then prints it", async () => {
+	vi.useFakeTimers();
+	get
+		.mockRejectedValueOnce(new ApiError("API error: HTTP 503", 503, new Headers()))
+		.mockRejectedValueOnce(
+			new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+		)
+		.mockResolvedValueOnce(comparable());
+
+	const run = runDiff(["--baseline", BASE, "--candidate", CANDIDATE]).catch((e: unknown) => e);
+	await vi.runAllTimersAsync();
+	const outcome = await run;
+
+	expect(outcome).toBeUndefined();
+	expect(get).toHaveBeenCalledTimes(3);
+	expect(vi.mocked(createClient).mock.lastCall?.[3]).toEqual({ throwOnError: true });
+	expect(log).toHaveBeenCalledWith(expect.stringContaining('"status": "comparable"'));
+	expect(warn).toHaveBeenCalledOnce();
 });
 it("rejects reused IDs before querying and rejects malformed successful responses", async () => {
 	await expect(runDiff(["--baseline", BASE, "--candidate", BASE])).rejects.toThrow("distinct");

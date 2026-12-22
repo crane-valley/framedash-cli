@@ -6,6 +6,17 @@ All notable changes to `@framedash/cli` are documented here. This project follow
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-22
+
+### Fixed
+
+- `builds` and `run-diff` no longer fail on the first 5xx, timeout or dropped
+  connection while the analytics database resumes from idle. They retry like
+  `perf-diff`: every 10 seconds for up to 180 seconds with one warning, then
+  fail with the same message and exit code as before, noting how long they
+  retried. Other 4xx responses still fail at once, and 429 handling is
+  unchanged.
+
 ## [0.2.4] - 2026-12-20
 
 ### Added
