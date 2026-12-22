@@ -1,4 +1,6 @@
 import { isPerformanceRunId } from "@framedash/api-client";
+import { readOrExit } from "../lib/cold-resume-retry.js";
+import { createClient } from "../lib/create-client.js";
 import { formatOutput } from "../lib/formatters.js";
 import { log } from "../lib/logger.js";
 import { isPerformanceRunResponse, RUN_QUANTILES } from "../lib/performance-run-response.js";
@@ -29,7 +31,7 @@ export async function runDiff(args: string[]): Promise<void> {
 				repeat: { type: "string" },
 			},
 		},
-		async ({ client, config, values }) => {
+		async ({ config, values }) => {
 			const { baseline, candidate, repeat } = values;
 			const ids = [baseline, candidate, ...(repeat !== undefined ? [repeat] : [])];
 			if (
@@ -43,8 +45,11 @@ export async function runDiff(args: string[]): Promise<void> {
 				);
 			}
 			const params = new URLSearchParams({ baseline, candidate, ...(repeat && { repeat }) });
-			const result = await client.get<unknown>(
-				client.projectPath(`performance-runs/compare?${params}`),
+			const client = createClient(config.baseUrl, config.credential, config.projectId, {
+				throwOnError: true,
+			});
+			const result = await readOrExit("the run comparison", () =>
+				client.get<unknown>(client.projectPath(`performance-runs/compare?${params}`)),
 			);
 			if (
 				!isPerformanceRunResponse(result) ||

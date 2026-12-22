@@ -1,5 +1,5 @@
 import { type ApiClient, ApiError } from "@framedash/api-client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { builds } from "../commands/builds.js";
 import { perfDiff } from "../commands/perf-diff.js";
 import type { ApiBuildComparison, ApiMetricDiff } from "../lib/perf-diff-eval.js";
@@ -55,6 +55,10 @@ function expectExit(): () => void {
 	return () => spy.mockRestore();
 }
 
+afterEach(() => {
+	vi.useRealTimers();
+});
+
 beforeEach(() => {
 	vi.clearAllMocks();
 	process.env.FRAMEDASH_API_KEY = "fd_test_key";
@@ -75,6 +79,32 @@ describe("builds command", () => {
 			expect.stringContaining("/api/v1/projects/test-project/builds?days=7"),
 		);
 		expect(loggerModule.log).toHaveBeenCalledWith(JSON.stringify(data, null, 2));
+	});
+
+	it("retries the build list through a cold-resume 503 and a timeout, warns once, then prints it", async () => {
+		vi.useFakeTimers();
+		const data = [{ build_id: "v1", event_count: 10 }];
+		const get = vi
+			.fn()
+			.mockRejectedValueOnce(new ApiError("API error: HTTP 503", 503, new Headers()))
+			.mockRejectedValueOnce(
+				new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+			)
+			.mockResolvedValueOnce(data);
+		vi.mocked(createClientModule.createClient).mockReturnValue(mockClient({ get }));
+
+		const run = builds([]).catch((e: unknown) => e);
+		await vi.runAllTimersAsync();
+		const outcome = await run;
+
+		expect(outcome).toBeUndefined();
+		expect(get).toHaveBeenCalledTimes(3);
+		expect(vi.mocked(createClientModule.createClient).mock.lastCall?.[3]).toEqual({
+			throwOnError: true,
+		});
+		expect(loggerModule.log).toHaveBeenCalledWith(JSON.stringify(data, null, 2));
+		expect(loggerModule.warn).toHaveBeenCalledOnce();
+		vi.useRealTimers();
 	});
 });
 
